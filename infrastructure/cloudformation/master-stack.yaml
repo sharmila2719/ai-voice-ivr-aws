@@ -1,0 +1,103 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AI Voice IVR Platform - Master Nested Stack
+  Deploys all resources in correct dependency order
+  AWS Well-Architected Framework compliant
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  ProjectName:
+    Type: String
+    Default: ai-voice-ivr
+  AlertEmail:
+    Type: String
+    Default: "ops@example.com"
+  ClaudeModelId:
+    Type: String
+    Default: "anthropic.claude-3-sonnet-20240229-v1:0"
+  TemplatesBucketName:
+    Type: String
+    Description: S3 bucket containing nested CloudFormation templates
+
+Resources:
+
+  IAMStack:
+    Type: AWS::CloudFormation::Stack
+    Properties:
+      TemplateURL: !Sub "https://s3.amazonaws.com/${TemplatesBucketName}/cloudformation/01-iam-roles.yaml"
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  StorageStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: IAMStack
+    Properties:
+      TemplateURL: !Sub "https://s3.amazonaws.com/${TemplatesBucketName}/cloudformation/02-storage.yaml"
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+
+  DynamoDBStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: StorageStack
+    Properties:
+      TemplateURL: !Sub "https://s3.amazonaws.com/${TemplatesBucketName}/cloudformation/03-dynamodb.yaml"
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+
+  LambdaStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: DynamoDBStack
+    Properties:
+      TemplateURL: !Sub "https://s3.amazonaws.com/${TemplatesBucketName}/cloudformation/05-lambda.yaml"
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+        ClaudeModelId: !Ref ClaudeModelId
+
+  ConnectStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: LambdaStack
+    Properties:
+      TemplateURL: !Sub "https://s3.amazonaws.com/${TemplatesBucketName}/cloudformation/06-connect.yaml"
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+        ConnectInstanceAlias: !Sub "${ProjectName}-${Environment}"
+        PhoneNumberCountryCode: !Ref PhoneNumberCountryCode
+
+  CloudWatchStack:
+    Type: AWS::CloudFormation::Stack
+    DependsOn: ConnectStack
+    Properties:
+      TemplateURL: !Sub "https://s3.amazonaws.com/${TemplatesBucketName}/cloudformation/07-cloudwatch.yaml"
+      Parameters:
+        Environment: !Ref Environment
+        ProjectName: !Ref ProjectName
+        AlertEmail: !Ref AlertEmail
+
+Parameters:
+  PhoneNumberCountryCode:
+    Type: String
+    Default: US
+    AllowedValues: [US, IN, GB, AU, CA]
+
+Outputs:
+  BotOrchestratorArn:
+    Value: !GetAtt LambdaStack.Outputs.BotOrchestratorFunctionArn
+  LLMHandlerArn:
+    Value: !GetAtt LambdaStack.Outputs.LLMHandlerFunctionArn
+  ConnectInstanceId:
+    Value: !GetAtt ConnectStack.Outputs.ConnectInstanceId
+  DashboardUrl:
+    Value: !GetAtt CloudWatchStack.Outputs.DashboardUrl

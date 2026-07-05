@@ -1,0 +1,270 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AI Voice IVR - Lambda Functions
+  Well-Architected: all functions use reserved concurrency, X-Ray tracing, env encryption
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  ProjectName:
+    Type: String
+    Default: ai-voice-ivr
+  ClaudeModelId:
+    Type: String
+    Default: "anthropic.claude-3-sonnet-20240229-v1:0"
+  PythonRuntime:
+    Type: String
+    Default: python3.12
+
+Resources:
+
+  # ─────────────────────────────────────────────
+  # Shared Lambda Layer
+  # ─────────────────────────────────────────────
+  SharedLayer:
+    Type: AWS::Lambda::LayerVersion
+    Properties:
+      LayerName: !Sub "${ProjectName}-shared-layer-${Environment}"
+      Description: "Shared utilities: boto3, response models, logging helpers"
+      CompatibleRuntimes:
+        - !Ref PythonRuntime
+      Content:
+        S3Bucket:
+          Fn::ImportValue: !Sub "${ProjectName}-artifacts-bucket-${Environment}"
+        S3Key: "layers/shared-layer.zip"
+
+  # ─────────────────────────────────────────────
+  # Bot Orchestrator Lambda
+  # ─────────────────────────────────────────────
+  BotOrchestratorFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-bot-orchestrator-${Environment}"
+      Runtime: !Ref PythonRuntime
+      Handler: handler.lambda_handler
+      Role:
+        Fn::ImportValue: !Sub "${ProjectName}-bot-orchestrator-role-arn-${Environment}"
+      Layers:
+        - !Ref SharedLayer
+      Code:
+        S3Bucket:
+          Fn::ImportValue: !Sub "${ProjectName}-artifacts-bucket-${Environment}"
+        S3Key: "lambda/bot_orchestrator.zip"
+      Timeout: 60
+      MemorySize: 512
+      ReservedConcurrentExecutions: 100
+      TracingConfig:
+        Mode: Active
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          PROJECT_NAME: !Ref ProjectName
+          CLAUDE_MODEL_ID: !Ref ClaudeModelId
+          SESSIONS_TABLE: !Sub "${ProjectName}-sessions-${Environment}"
+          CONVERSATIONS_TABLE: !Sub "${ProjectName}-conversations-${Environment}"
+          AUDIO_BUCKET:
+            Fn::ImportValue: !Sub "${ProjectName}-audio-bucket-${Environment}"
+          PROCESSING_QUEUE_URL:
+            Fn::ImportValue: !Sub "${ProjectName}-processing-queue-url-${Environment}"
+          KNOWLEDGE_BASE_ID:
+            Fn::ImportValue: !Sub "${ProjectName}-kb-id-${Environment}"
+          LOG_LEVEL: INFO
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+  BotOrchestratorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-bot-orchestrator-${Environment}"
+      RetentionInDays: 30
+
+  # ─────────────────────────────────────────────
+  # ASR Processor Lambda
+  # ─────────────────────────────────────────────
+  ASRProcessorFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-asr-processor-${Environment}"
+      Runtime: !Ref PythonRuntime
+      Handler: handler.lambda_handler
+      Role:
+        Fn::ImportValue: !Sub "${ProjectName}-asr-processor-role-arn-${Environment}"
+      Layers:
+        - !Ref SharedLayer
+      Code:
+        S3Bucket:
+          Fn::ImportValue: !Sub "${ProjectName}-artifacts-bucket-${Environment}"
+        S3Key: "lambda/asr_processor.zip"
+      Timeout: 120
+      MemorySize: 256
+      ReservedConcurrentExecutions: 50
+      TracingConfig:
+        Mode: Active
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          AUDIO_BUCKET:
+            Fn::ImportValue: !Sub "${ProjectName}-audio-bucket-${Environment}"
+          LOG_LEVEL: INFO
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+  ASRProcessorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-asr-processor-${Environment}"
+      RetentionInDays: 30
+
+  # ─────────────────────────────────────────────
+  # LLM Handler Lambda (Bedrock Claude)
+  # ─────────────────────────────────────────────
+  LLMHandlerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-llm-handler-${Environment}"
+      Runtime: !Ref PythonRuntime
+      Handler: handler.lambda_handler
+      Role:
+        Fn::ImportValue: !Sub "${ProjectName}-bot-orchestrator-role-arn-${Environment}"
+      Layers:
+        - !Ref SharedLayer
+      Code:
+        S3Bucket:
+          Fn::ImportValue: !Sub "${ProjectName}-artifacts-bucket-${Environment}"
+        S3Key: "lambda/llm_handler.zip"
+      Timeout: 60
+      MemorySize: 512
+      ReservedConcurrentExecutions: 50
+      TracingConfig:
+        Mode: Active
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          CLAUDE_MODEL_ID: !Ref ClaudeModelId
+          KNOWLEDGE_BASE_ID:
+            Fn::ImportValue: !Sub "${ProjectName}-kb-id-${Environment}"
+          LOG_LEVEL: INFO
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+  LLMHandlerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-llm-handler-${Environment}"
+      RetentionInDays: 30
+
+  # ─────────────────────────────────────────────
+  # TTS Handler Lambda (Amazon Polly)
+  # ─────────────────────────────────────────────
+  TTSHandlerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-tts-handler-${Environment}"
+      Runtime: !Ref PythonRuntime
+      Handler: handler.lambda_handler
+      Role:
+        Fn::ImportValue: !Sub "${ProjectName}-bot-orchestrator-role-arn-${Environment}"
+      Layers:
+        - !Ref SharedLayer
+      Code:
+        S3Bucket:
+          Fn::ImportValue: !Sub "${ProjectName}-artifacts-bucket-${Environment}"
+        S3Key: "lambda/tts_handler.zip"
+      Timeout: 30
+      MemorySize: 256
+      ReservedConcurrentExecutions: 50
+      TracingConfig:
+        Mode: Active
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          AUDIO_BUCKET:
+            Fn::ImportValue: !Sub "${ProjectName}-audio-bucket-${Environment}"
+          POLLY_VOICE_ID: Joanna
+          POLLY_ENGINE: neural
+          LOG_LEVEL: INFO
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+  TTSHandlerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-tts-handler-${Environment}"
+      RetentionInDays: 30
+
+  # ─────────────────────────────────────────────
+  # Integration Service Lambda (Mock Banking APIs)
+  # ─────────────────────────────────────────────
+  IntegrationServiceFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "${ProjectName}-integration-service-${Environment}"
+      Runtime: !Ref PythonRuntime
+      Handler: handler.lambda_handler
+      Role:
+        Fn::ImportValue: !Sub "${ProjectName}-integration-role-arn-${Environment}"
+      Layers:
+        - !Ref SharedLayer
+      Code:
+        S3Bucket:
+          Fn::ImportValue: !Sub "${ProjectName}-artifacts-bucket-${Environment}"
+        S3Key: "lambda/integration_service.zip"
+      Timeout: 30
+      MemorySize: 256
+      ReservedConcurrentExecutions: 50
+      TracingConfig:
+        Mode: Active
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          CUSTOMERS_TABLE: !Sub "${ProjectName}-customers-${Environment}"
+          TICKETS_TABLE: !Sub "${ProjectName}-tickets-${Environment}"
+          LOG_LEVEL: INFO
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+  IntegrationServiceLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-integration-service-${Environment}"
+      RetentionInDays: 30
+
+  # ─────────────────────────────────────────────
+  # Connect permissions to invoke Lambda
+  # ─────────────────────────────────────────────
+  BotOrchestratorConnectPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref BotOrchestratorFunction
+      Action: lambda:InvokeFunction
+      Principal: connect.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+
+Outputs:
+  BotOrchestratorFunctionArn:
+    Value: !GetAtt BotOrchestratorFunction.Arn
+    Export:
+      Name: !Sub "${ProjectName}-bot-orchestrator-fn-arn-${Environment}"
+  ASRProcessorFunctionArn:
+    Value: !GetAtt ASRProcessorFunction.Arn
+    Export:
+      Name: !Sub "${ProjectName}-asr-processor-fn-arn-${Environment}"
+  LLMHandlerFunctionArn:
+    Value: !GetAtt LLMHandlerFunction.Arn
+    Export:
+      Name: !Sub "${ProjectName}-llm-handler-fn-arn-${Environment}"
+  TTSHandlerFunctionArn:
+    Value: !GetAtt TTSHandlerFunction.Arn
+    Export:
+      Name: !Sub "${ProjectName}-tts-handler-fn-arn-${Environment}"
+  IntegrationServiceFunctionArn:
+    Value: !GetAtt IntegrationServiceFunction.Arn
+    Export:
+      Name: !Sub "${ProjectName}-integration-service-fn-arn-${Environment}"

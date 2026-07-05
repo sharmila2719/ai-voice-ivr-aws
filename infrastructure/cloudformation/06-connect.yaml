@@ -1,0 +1,235 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AI Voice IVR - Amazon Connect Instance, Contact Flows, and Phone Number
+  Well-Architected: Reliability Pillar - managed telephony, no self-hosted PBX
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  ProjectName:
+    Type: String
+    Default: ai-voice-ivr
+  ConnectInstanceAlias:
+    Type: String
+    Description: Unique alias for the Amazon Connect instance (must be globally unique)
+    Default: ai-banking-ivr-dev
+  PhoneNumberCountryCode:
+    Type: String
+    Default: US
+    AllowedValues: [US, IN, GB, AU, CA]
+  AgentUsername:
+    Type: String
+    Default: ivr-agent-001
+  AgentFirstName:
+    Type: String
+    Default: IVR
+  AgentLastName:
+    Type: String
+    Default: Agent
+  AgentEmail:
+    Type: String
+    Default: ivr-agent@example.com
+
+Resources:
+
+  # ─────────────────────────────────────────────
+  # Amazon Connect Instance
+  # ─────────────────────────────────────────────
+  ConnectInstance:
+    Type: AWS::Connect::Instance
+    Properties:
+      Attributes:
+        InboundCalls: true
+        OutboundCalls: false
+        ContactflowLogs: true
+        ContactLens: true
+        AutoResolveBestVoices: true
+        UseCustomTTSVoices: true
+        EarlyMedia: true
+      IdentityManagementType: CONNECT_MANAGED
+      InstanceAlias: !Ref ConnectInstanceAlias
+
+  # ─────────────────────────────────────────────
+  # Connect Instance Storage - Call Recordings
+  # ─────────────────────────────────────────────
+  ConnectCallRecordingAssociation:
+    Type: AWS::Connect::InstanceStorageConfig
+    Properties:
+      InstanceArn: !GetAtt ConnectInstance.Arn
+      ResourceType: CALL_RECORDINGS
+      StorageType: S3
+      S3Config:
+        BucketName:
+          Fn::ImportValue: !Sub "${ProjectName}-audio-bucket-${Environment}"
+        BucketPrefix: "connect-recordings"
+        EncryptionConfig:
+          EncryptionType: KMS
+          KeyId: alias/aws/s3
+
+  # ─────────────────────────────────────────────
+  # Connect Instance Storage - Chat Transcripts
+  # ─────────────────────────────────────────────
+  ConnectChatTranscriptAssociation:
+    Type: AWS::Connect::InstanceStorageConfig
+    Properties:
+      InstanceArn: !GetAtt ConnectInstance.Arn
+      ResourceType: CHAT_TRANSCRIPTS
+      StorageType: S3
+      S3Config:
+        BucketName:
+          Fn::ImportValue: !Sub "${ProjectName}-audio-bucket-${Environment}"
+        BucketPrefix: "connect-transcripts"
+
+  # ─────────────────────────────────────────────
+  # Lambda Integration - Bot Orchestrator
+  # ─────────────────────────────────────────────
+  ConnectLambdaIntegration:
+    Type: AWS::Connect::IntegrationAssociation
+    Properties:
+      InstanceId: !Ref ConnectInstance
+      IntegrationType: LAMBDA_FUNCTION
+      IntegrationArn:
+        Fn::ImportValue: !Sub "${ProjectName}-bot-orchestrator-fn-arn-${Environment}"
+
+  # ─────────────────────────────────────────────
+  # Hours of Operation (24/7)
+  # ─────────────────────────────────────────────
+  AlwaysOpenHours:
+    Type: AWS::Connect::HoursOfOperation
+    Properties:
+      InstanceArn: !GetAtt ConnectInstance.Arn
+      Name: !Sub "${ProjectName}-24x7-${Environment}"
+      Description: "24/7 operation for AI IVR (no human agent hours restriction)"
+      TimeZone: Asia/Kolkata
+      Config:
+        - Day: MONDAY
+          StartTime: {Hours: 0, Minutes: 0}
+          EndTime: {Hours: 23, Minutes: 59}
+        - Day: TUESDAY
+          StartTime: {Hours: 0, Minutes: 0}
+          EndTime: {Hours: 23, Minutes: 59}
+        - Day: WEDNESDAY
+          StartTime: {Hours: 0, Minutes: 0}
+          EndTime: {Hours: 23, Minutes: 59}
+        - Day: THURSDAY
+          StartTime: {Hours: 0, Minutes: 0}
+          EndTime: {Hours: 23, Minutes: 59}
+        - Day: FRIDAY
+          StartTime: {Hours: 0, Minutes: 0}
+          EndTime: {Hours: 23, Minutes: 59}
+        - Day: SATURDAY
+          StartTime: {Hours: 0, Minutes: 0}
+          EndTime: {Hours: 23, Minutes: 59}
+        - Day: SUNDAY
+          StartTime: {Hours: 0, Minutes: 0}
+          EndTime: {Hours: 23, Minutes: 59}
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+  # ─────────────────────────────────────────────
+  # Agent Queue (for human escalation)
+  # ─────────────────────────────────────────────
+  AgentQueue:
+    Type: AWS::Connect::Queue
+    Properties:
+      InstanceArn: !GetAtt ConnectInstance.Arn
+      Name: !Sub "${ProjectName}-agent-queue-${Environment}"
+      Description: "Queue for escalation from AI IVR to human agent"
+      HoursOfOperationArn: !GetAtt AlwaysOpenHours.HoursOfOperationArn
+      MaxContacts: 50
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ─────────────────────────────────────────────
+  # Routing Profile
+  # ─────────────────────────────────────────────
+  IVRRoutingProfile:
+    Type: AWS::Connect::RoutingProfile
+    Properties:
+      InstanceArn: !GetAtt ConnectInstance.Arn
+      Name: !Sub "${ProjectName}-routing-profile-${Environment}"
+      Description: "Routing profile for AI IVR agents"
+      DefaultOutboundQueueArn: !GetAtt AgentQueue.QueueArn
+      MediaConcurrencies:
+        - Channel: VOICE
+          Concurrency: 1
+      QueueConfigs:
+        - QueueReference:
+            QueueArn: !GetAtt AgentQueue.QueueArn
+            Channel: VOICE
+          Priority: 1
+          Delay: 0
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ─────────────────────────────────────────────
+  # Agent User (for escalation handling)
+  # ─────────────────────────────────────────────
+  IVRAgent:
+    Type: AWS::Connect::User
+    Properties:
+      InstanceArn: !GetAtt ConnectInstance.Arn
+      Username: !Ref AgentUsername
+      IdentityInfo:
+        FirstName: !Ref AgentFirstName
+        LastName: !Ref AgentLastName
+        Email: !Ref AgentEmail
+      PhoneConfig:
+        PhoneType: SOFT_PHONE
+        AutoAccept: false
+        AfterContactWorkTimeLimit: 30
+        DeskPhoneNumber: ""
+      RoutingProfileArn: !GetAtt IVRRoutingProfile.RoutingProfileArn
+      SecurityProfileArns:
+        - !Sub "arn:aws:connect:${AWS::Region}:${AWS::AccountId}:instance/${ConnectInstance}/security-profile/agent"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ─────────────────────────────────────────────
+  # Phone Number
+  # ─────────────────────────────────────────────
+  IVRPhoneNumber:
+    Type: AWS::Connect::PhoneNumber
+    Properties:
+      TargetArn: !GetAtt ConnectInstance.Arn
+      Type: DID
+      CountryCode: !Ref PhoneNumberCountryCode
+      Description: !Sub "AI Voice IVR - ${Environment}"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+Outputs:
+  ConnectInstanceId:
+    Value: !Ref ConnectInstance
+    Export:
+      Name: !Sub "${ProjectName}-connect-instance-id-${Environment}"
+  ConnectInstanceArn:
+    Value: !GetAtt ConnectInstance.Arn
+    Export:
+      Name: !Sub "${ProjectName}-connect-instance-arn-${Environment}"
+  AgentQueueArn:
+    Value: !GetAtt AgentQueue.QueueArn
+    Export:
+      Name: !Sub "${ProjectName}-agent-queue-arn-${Environment}"
+  PhoneNumberArn:
+    Value: !Ref IVRPhoneNumber
+    Export:
+      Name: !Sub "${ProjectName}-phone-number-arn-${Environment}"
+  ConnectConsoleUrl:
+    Value: !Sub "https://${ConnectInstanceAlias}.my.connect.aws/connect/home"
+    Description: Amazon Connect Admin Console URL

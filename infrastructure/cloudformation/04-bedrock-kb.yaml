@@ -1,0 +1,140 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AI Voice IVR - Amazon Bedrock Knowledge Base (RAG)
+  Uses Titan Embeddings + OpenSearch Serverless vector store
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  ProjectName:
+    Type: String
+    Default: ai-voice-ivr
+  EmbeddingModelArn:
+    Type: String
+    Default: "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v1"
+
+Resources:
+
+  # ─────────────────────────────────────────────
+  # OpenSearch Serverless Collection (Vector Store)
+  # ─────────────────────────────────────────────
+  VectorSearchCollection:
+    Type: AWS::OpenSearchServerless::Collection
+    DependsOn:
+      - VectorSearchEncryptionPolicy
+      - VectorSearchNetworkPolicy
+    Properties:
+      Name: !Sub "${ProjectName}-vectors-${Environment}"
+      Type: VECTORSEARCH
+      Description: "Vector store for AI Voice IVR RAG knowledge base"
+      Tags:
+        - Key: Project
+          Value: !Ref ProjectName
+        - Key: Environment
+          Value: !Ref Environment
+
+  VectorSearchEncryptionPolicy:
+    Type: AWS::OpenSearchServerless::SecurityPolicy
+    Properties:
+      Name: !Sub "${ProjectName}-enc-${Environment}"
+      Type: encryption
+      Policy: !Sub >
+        {"Rules":[{"ResourceType":"collection","Resource":["collection/${ProjectName}-vectors-${Environment}"]}],"AWSOwnedKey":true}
+
+  VectorSearchNetworkPolicy:
+    Type: AWS::OpenSearchServerless::SecurityPolicy
+    Properties:
+      Name: !Sub "${ProjectName}-net-${Environment}"
+      Type: network
+      Policy: !Sub >
+        [{"Rules":[{"ResourceType":"collection","Resource":["collection/${ProjectName}-vectors-${Environment}"]},
+        {"ResourceType":"dashboard","Resource":["collection/${ProjectName}-vectors-${Environment}"]}],
+        "AllowFromPublic":false}]
+
+  VectorSearchDataAccessPolicy:
+    Type: AWS::OpenSearchServerless::AccessPolicy
+    Properties:
+      Name: !Sub "${ProjectName}-dap-${Environment}"
+      Type: data
+      Policy: !Sub >
+        [{"Rules":[{"ResourceType":"collection","Resource":["collection/${ProjectName}-vectors-${Environment}"],
+        "Permission":["aoss:CreateCollectionItems","aoss:DeleteCollectionItems","aoss:UpdateCollectionItems","aoss:DescribeCollectionItems"]},
+        {"ResourceType":"index","Resource":["index/${ProjectName}-vectors-${Environment}/*"],
+        "Permission":["aoss:CreateIndex","aoss:DeleteIndex","aoss:UpdateIndex","aoss:DescribeIndex","aoss:ReadDocument","aoss:WriteDocument"]}],
+        "Principal":["${BedrockKBRoleArn}"]}]
+
+  # ─────────────────────────────────────────────
+  # Bedrock Knowledge Base
+  # ─────────────────────────────────────────────
+  IVRKnowledgeBase:
+    Type: AWS::Bedrock::KnowledgeBase
+    DependsOn: VectorSearchCollection
+    Properties:
+      Name: !Sub "${ProjectName}-kb-${Environment}"
+      Description: "IVR Knowledge Base - banking FAQs, policies, product info"
+      RoleArn:
+        Fn::ImportValue: !Sub "${ProjectName}-bedrock-kb-role-arn-${Environment}"
+      KnowledgeBaseConfiguration:
+        Type: VECTOR
+        VectorKnowledgeBaseConfiguration:
+          EmbeddingModelArn: !Ref EmbeddingModelArn
+      StorageConfiguration:
+        Type: OPENSEARCH_SERVERLESS
+        OpensearchServerlessConfiguration:
+          CollectionArn: !GetAtt VectorSearchCollection.Arn
+          VectorIndexName: !Sub "${ProjectName}-index"
+          FieldMapping:
+            VectorField: embedding
+            TextField: text
+            MetadataField: metadata
+      Tags:
+        Project: !Ref ProjectName
+        Environment: !Ref Environment
+
+  # ─────────────────────────────────────────────
+  # Knowledge Base Data Source (S3)
+  # ─────────────────────────────────────────────
+  KBDataSource:
+    Type: AWS::Bedrock::DataSource
+    Properties:
+      KnowledgeBaseId: !Ref IVRKnowledgeBase
+      Name: !Sub "${ProjectName}-s3-datasource-${Environment}"
+      Description: "S3 data source for IVR knowledge base documents"
+      DataSourceConfiguration:
+        Type: S3
+        S3Configuration:
+          BucketArn:
+            Fn::ImportValue: !Sub "${ProjectName}-kb-bucket-arn-${Environment}"
+          InclusionPrefixes:
+            - "documents/"
+      VectorIngestionConfiguration:
+        ChunkingConfiguration:
+          ChunkingStrategy: FIXED_SIZE
+          FixedSizeChunkingConfiguration:
+            MaxTokens: 512
+            OverlapPercentage: 20
+
+Parameters:
+  BedrockKBRoleArn:
+    Type: String
+    Description: ARN of the Bedrock Knowledge Base IAM role
+
+Outputs:
+  KnowledgeBaseId:
+    Value: !Ref IVRKnowledgeBase
+    Export:
+      Name: !Sub "${ProjectName}-kb-id-${Environment}"
+  KnowledgeBaseArn:
+    Value: !GetAtt IVRKnowledgeBase.KnowledgeBaseArn
+    Export:
+      Name: !Sub "${ProjectName}-kb-arn-${Environment}"
+  DataSourceId:
+    Value: !GetAtt KBDataSource.DataSourceId
+    Export:
+      Name: !Sub "${ProjectName}-kb-datasource-id-${Environment}"
+  VectorCollectionArn:
+    Value: !GetAtt VectorSearchCollection.Arn
+    Export:
+      Name: !Sub "${ProjectName}-vector-collection-arn-${Environment}"

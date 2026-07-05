@@ -1,0 +1,241 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "StartEntry",
+  "Metadata": {
+    "entryPointPosition": {"x": 20, "y": 20},
+    "ActionMetadata": {
+      "StartEntry": {"position": {"x": 20, "y": 120}},
+      "SetVoice": {"position": {"x": 250, "y": 120}},
+      "InvokeLambdaNewCall": {"position": {"x": 480, "y": 120}},
+      "PlayGreeting": {"position": {"x": 720, "y": 120}},
+      "GetUserInput": {"position": {"x": 960, "y": 120}},
+      "InvokeLambdaUserInput": {"position": {"x": 1200, "y": 120}},
+      "CheckAction": {"position": {"x": 1440, "y": 120}},
+      "PlayResponse": {"position": {"x": 1680, "y": 120}},
+      "TransferToAgent": {"position": {"x": 1680, "y": 320}},
+      "DisconnectFlow": {"position": {"x": 1680, "y": 520}}
+    }
+  },
+  "Actions": [
+    {
+      "Identifier": "StartEntry",
+      "Type": "SetEventHook",
+      "Parameters": {},
+      "Transitions": {
+        "NextAction": "SetVoice"
+      }
+    },
+    {
+      "Identifier": "SetVoice",
+      "Type": "UpdateContactTextToSpeechVoice",
+      "Parameters": {
+        "VoiceId": "Joanna",
+        "Engine": "neural"
+      },
+      "Transitions": {
+        "NextAction": "InvokeLambdaNewCall",
+        "Errors": [{"NextAction": "DisconnectFlow", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "InvokeLambdaNewCall",
+      "Type": "InvokeLambdaFunction",
+      "Parameters": {
+        "LambdaFunctionARN": "${BotOrchestratorLambdaArn}",
+        "InvocationTimeLimitSeconds": "20",
+        "LambdaInvocationAttributes": {
+          "event_type": "NEW_CALL"
+        },
+        "ResponseValidation": {
+          "ResponseType": "JSON"
+        }
+      },
+      "Transitions": {
+        "NextAction": "PlayGreeting",
+        "Errors": [
+          {"NextAction": "PlayErrorMessage", "ErrorType": "NoMatchingError"},
+          {"NextAction": "PlayErrorMessage", "ErrorType": "TimedOut"}
+        ]
+      }
+    },
+    {
+      "Identifier": "PlayGreeting",
+      "Type": "MessageParticipant",
+      "Parameters": {
+        "Prompt": {
+          "Text": "$.External.response_text",
+          "TextType": "text",
+          "VoiceId": "Joanna",
+          "Engine": "neural"
+        }
+      },
+      "Transitions": {
+        "NextAction": "GetUserInput",
+        "Errors": [{"NextAction": "GetUserInput", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "GetUserInput",
+      "Type": "GetParticipantInput",
+      "Parameters": {
+        "Prompt": {
+          "Text": " ",
+          "TextType": "text"
+        },
+        "InputTimeLimitSeconds": "10",
+        "StoreInput": "False",
+        "InputValidation": {
+          "CustomValidation": {
+            "MaxRetries": "3"
+          }
+        },
+        "SpeechRecognitionConfiguration": {
+          "VocabularyName": "",
+          "LanguageCode": "en-US"
+        }
+      },
+      "Transitions": {
+        "NextAction": "InvokeLambdaUserInput",
+        "Errors": [
+          {"NextAction": "InvokeLambdaNoInput", "ErrorType": "InputTimeLimitExceeded"},
+          {"NextAction": "DisconnectFlow", "ErrorType": "NoMatchingError"}
+        ]
+      }
+    },
+    {
+      "Identifier": "InvokeLambdaUserInput",
+      "Type": "InvokeLambdaFunction",
+      "Parameters": {
+        "LambdaFunctionARN": "${BotOrchestratorLambdaArn}",
+        "InvocationTimeLimitSeconds": "30",
+        "LambdaInvocationAttributes": {
+          "event_type": "USER_INPUT",
+          "transcript": "$.InitialContactData.Attributes.transcript",
+          "session_id": "$.External.session_id"
+        },
+        "ResponseValidation": {
+          "ResponseType": "JSON"
+        }
+      },
+      "Transitions": {
+        "NextAction": "CheckContinue",
+        "Errors": [
+          {"NextAction": "PlayErrorMessage", "ErrorType": "NoMatchingError"},
+          {"NextAction": "PlayErrorMessage", "ErrorType": "TimedOut"}
+        ]
+      }
+    },
+    {
+      "Identifier": "CheckContinue",
+      "Type": "CheckStringCondition",
+      "Parameters": {
+        "Variable": "$.External.action",
+        "Conditions": [
+          {"Condition": {"Operator": "Equals", "Operands": ["PLAY_AUDIO"]}, "NextAction": "PlayResponse"},
+          {"Condition": {"Operator": "Equals", "Operands": ["TRANSFER_TO_AGENT"]}, "NextAction": "TransferToAgent"},
+          {"Condition": {"Operator": "Equals", "Operands": ["END_CALL"]}, "NextAction": "PlayGoodbye"}
+        ]
+      },
+      "Transitions": {
+        "NextAction": "PlayResponse",
+        "Errors": [{"NextAction": "DisconnectFlow", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "PlayResponse",
+      "Type": "MessageParticipant",
+      "Parameters": {
+        "Prompt": {
+          "Text": "$.External.response_text",
+          "TextType": "text",
+          "VoiceId": "Joanna",
+          "Engine": "neural"
+        }
+      },
+      "Transitions": {
+        "NextAction": "CheckLoopContinue",
+        "Errors": [{"NextAction": "GetUserInput", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "CheckLoopContinue",
+      "Type": "CheckStringCondition",
+      "Parameters": {
+        "Variable": "$.External.continue_conversation",
+        "Conditions": [
+          {"Condition": {"Operator": "Equals", "Operands": ["true"]}, "NextAction": "GetUserInput"}
+        ]
+      },
+      "Transitions": {
+        "NextAction": "DisconnectFlow",
+        "Errors": [{"NextAction": "DisconnectFlow", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "TransferToAgent",
+      "Type": "TransferContactToQueue",
+      "Parameters": {
+        "QueueId": "${AgentQueueId}"
+      },
+      "Transitions": {
+        "NextAction": "DisconnectFlow",
+        "Errors": [{"NextAction": "DisconnectFlow", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "InvokeLambdaNoInput",
+      "Type": "InvokeLambdaFunction",
+      "Parameters": {
+        "LambdaFunctionARN": "${BotOrchestratorLambdaArn}",
+        "InvocationTimeLimitSeconds": "10",
+        "LambdaInvocationAttributes": {
+          "event_type": "USER_INPUT",
+          "transcript": "",
+          "session_id": "$.External.session_id"
+        }
+      },
+      "Transitions": {
+        "NextAction": "PlayResponse",
+        "Errors": [{"NextAction": "DisconnectFlow", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "PlayErrorMessage",
+      "Type": "MessageParticipant",
+      "Parameters": {
+        "Prompt": {
+          "Text": "I'm sorry, I'm having trouble right now. Let me connect you to an agent.",
+          "TextType": "text",
+          "VoiceId": "Joanna",
+          "Engine": "neural"
+        }
+      },
+      "Transitions": {
+        "NextAction": "TransferToAgent",
+        "Errors": [{"NextAction": "DisconnectFlow", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "PlayGoodbye",
+      "Type": "MessageParticipant",
+      "Parameters": {
+        "Prompt": {
+          "Text": "$.External.response_text",
+          "TextType": "text",
+          "VoiceId": "Joanna",
+          "Engine": "neural"
+        }
+      },
+      "Transitions": {
+        "NextAction": "DisconnectFlow",
+        "Errors": [{"NextAction": "DisconnectFlow", "ErrorType": "NoMatchingError"}]
+      }
+    },
+    {
+      "Identifier": "DisconnectFlow",
+      "Type": "DisconnectParticipant",
+      "Parameters": {},
+      "Transitions": {}
+    }
+  ]
+}

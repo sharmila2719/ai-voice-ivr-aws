@@ -1,0 +1,269 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  AI Voice IVR - CloudWatch Dashboards, Alarms, and Log Metric Filters
+  Well-Architected: Operational Excellence Pillar
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  ProjectName:
+    Type: String
+    Default: ai-voice-ivr
+  AlertEmail:
+    Type: String
+    Description: Email address for CloudWatch alarm notifications
+    Default: "ops@example.com"
+
+Resources:
+
+  # ─────────────────────────────────────────────
+  # SNS Topic for Alerts
+  # ─────────────────────────────────────────────
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${ProjectName}-alerts-${Environment}"
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref AlertEmail
+
+  # ─────────────────────────────────────────────
+  # Lambda Error Alarms
+  # ─────────────────────────────────────────────
+  BotOrchestratorErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-bot-orchestrator-errors-${Environment}"
+      AlarmDescription: "Bot Orchestrator Lambda errors > 5 in 5 minutes"
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub "${ProjectName}-bot-orchestrator-${Environment}"
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  BotOrchestratorDurationAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-bot-orchestrator-duration-${Environment}"
+      AlarmDescription: "Bot Orchestrator p99 duration > 45s"
+      MetricName: Duration
+      Namespace: AWS/Lambda
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub "${ProjectName}-bot-orchestrator-${Environment}"
+      ExtendedStatistic: p99
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: 45000
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  LLMHandlerErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-llm-handler-errors-${Environment}"
+      AlarmDescription: "LLM Handler Lambda errors > 3 in 5 minutes"
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Dimensions:
+        - Name: FunctionName
+          Value: !Sub "${ProjectName}-llm-handler-${Environment}"
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 3
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  # ─────────────────────────────────────────────
+  # DLQ Depth Alarm
+  # ─────────────────────────────────────────────
+  DLQDepthAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-dlq-depth-${Environment}"
+      AlarmDescription: "Processing DLQ has messages - investigate failures"
+      MetricName: ApproximateNumberOfMessagesVisible
+      Namespace: AWS/SQS
+      Dimensions:
+        - Name: QueueName
+          Value: !Sub "${ProjectName}-processing-dlq-${Environment}"
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  # ─────────────────────────────────────────────
+  # Custom Metric Filters
+  # ─────────────────────────────────────────────
+  IntentClassificationFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-bot-orchestrator-${Environment}"
+      FilterPattern: '[timestamp, requestId, level="INFO", msg="INTENT_CLASSIFIED", intent, ...]'
+      MetricTransformations:
+        - MetricName: IntentClassifications
+          MetricNamespace: !Sub "${ProjectName}/IVR"
+          MetricValue: "1"
+          DefaultValue: 0
+
+  ASRTranscriptionFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-asr-processor-${Environment}"
+      FilterPattern: '[timestamp, requestId, level="INFO", msg="TRANSCRIPTION_COMPLETE", ...]'
+      MetricTransformations:
+        - MetricName: TranscriptionsCompleted
+          MetricNamespace: !Sub "${ProjectName}/IVR"
+          MetricValue: "1"
+          DefaultValue: 0
+
+  ConversationEndFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-bot-orchestrator-${Environment}"
+      FilterPattern: '[timestamp, requestId, level="INFO", msg="CALL_ENDED", ...]'
+      MetricTransformations:
+        - MetricName: CallsCompleted
+          MetricNamespace: !Sub "${ProjectName}/IVR"
+          MetricValue: "1"
+          DefaultValue: 0
+
+  ErrorFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${ProjectName}-bot-orchestrator-${Environment}"
+      FilterPattern: '[timestamp, requestId, level="ERROR", ...]'
+      MetricTransformations:
+        - MetricName: ApplicationErrors
+          MetricNamespace: !Sub "${ProjectName}/IVR"
+          MetricValue: "1"
+          DefaultValue: 0
+
+  ApplicationErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub "${ProjectName}-app-errors-${Environment}"
+      AlarmDescription: "Application errors in IVR system"
+      MetricName: ApplicationErrors
+      Namespace: !Sub "${ProjectName}/IVR"
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 10
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions:
+        - !Ref AlertTopic
+
+  # ─────────────────────────────────────────────
+  # CloudWatch Dashboard
+  # ─────────────────────────────────────────────
+  IVRDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub "${ProjectName}-dashboard-${Environment}"
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0, "y": 0, "width": 8, "height": 6,
+              "properties": {
+                "title": "Lambda Invocations",
+                "metrics": [
+                  ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-bot-orchestrator-${Environment}"],
+                  ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-llm-handler-${Environment}"],
+                  ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-asr-processor-${Environment}"],
+                  ["AWS/Lambda", "Invocations", "FunctionName", "${ProjectName}-tts-handler-${Environment}"]
+                ],
+                "period": 60,
+                "stat": "Sum",
+                "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 8, "y": 0, "width": 8, "height": 6,
+              "properties": {
+                "title": "Lambda Errors",
+                "metrics": [
+                  ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-bot-orchestrator-${Environment}"],
+                  ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-llm-handler-${Environment}"],
+                  ["AWS/Lambda", "Errors", "FunctionName", "${ProjectName}-asr-processor-${Environment}"]
+                ],
+                "period": 60,
+                "stat": "Sum",
+                "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 16, "y": 0, "width": 8, "height": 6,
+              "properties": {
+                "title": "Lambda Duration (ms)",
+                "metrics": [
+                  ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-bot-orchestrator-${Environment}", {"stat": "p99"}],
+                  ["AWS/Lambda", "Duration", "FunctionName", "${ProjectName}-llm-handler-${Environment}", {"stat": "p99"}]
+                ],
+                "period": 60,
+                "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 6, "width": 8, "height": 6,
+              "properties": {
+                "title": "IVR Business Metrics",
+                "metrics": [
+                  ["${ProjectName}/IVR", "CallsCompleted"],
+                  ["${ProjectName}/IVR", "IntentClassifications"],
+                  ["${ProjectName}/IVR", "TranscriptionsCompleted"]
+                ],
+                "period": 300,
+                "stat": "Sum",
+                "view": "timeSeries"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 8, "y": 6, "width": 8, "height": 6,
+              "properties": {
+                "title": "SQS Queue Depth",
+                "metrics": [
+                  ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ProjectName}-processing-${Environment}"],
+                  ["AWS/SQS", "ApproximateNumberOfMessagesVisible", "QueueName", "${ProjectName}-processing-dlq-${Environment}"]
+                ],
+                "period": 60,
+                "stat": "Average",
+                "view": "timeSeries"
+              }
+            }
+          ]
+        }
+
+Outputs:
+  AlertTopicArn:
+    Value: !Ref AlertTopic
+    Export:
+      Name: !Sub "${ProjectName}-alert-topic-arn-${Environment}"
+  DashboardUrl:
+    Value: !Sub "https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${ProjectName}-dashboard-${Environment}"
